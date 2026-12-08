@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SADI · 사디</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;500&family=Gowun+Batang&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<script src="space.js"></script>
+<script src="cursor.js"></script>
+<div class="wrap">
+  <nav class="menu" id="menu" aria-label="카테고리"></nav>
+  <header class="hero" id="home">
+    <h1 id="name"></h1><p class="ko" id="nameKo"></p>
+    <p class="tagline" id="tagline"></p><p class="about" id="about"></p>
+    <nav class="links" id="links"></nav>
+  </header>
+  <main id="archive" hidden>
+    <div class="tools"><h2 id="catTitle"></h2><input id="q" type="search" placeholder="제목, 내용, 태그 검색" aria-label="검색"></div>
+    <div class="chips" id="chips"></div>
+    <div id="grid"></div>
+    <p class="meta" id="empty" hidden>표시할 작품이 없습니다.</p>
+  </main>
+  <footer id="foot"></footer>
+</div>
+<dialog id="dlg"></dialog>
+<dialog id="login" class="login">
+  <form id="loginForm">
+    <h2>LOGIN</h2>
+    <input type="password" id="pw" placeholder="비밀번호" autocomplete="current-password" aria-label="비밀번호" required>
+    <p class="meta" id="loginMsg" role="status"></p>
+    <div class="row"><button class="btn copy">로그인</button><button class="btn" type="button" id="loginClose">닫기</button></div>
+  </form>
+</dialog>
+<script src="data.js"></script>
+<script src="lock.js"></script>
+<script>
+const {profile:p, lock} = window.SITE, $ = id => document.getElementById(id);
+const el = (tag, props={}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+for (const k of ['name','nameKo','tagline','about']) $(k).textContent = p[k];
+p.links.forEach(l => $('links').append(el('a',{className:'btn',href:l.url,textContent:l.label,target:'_blank',rel:'noopener'})));
+$('foot').textContent = '© ' + new Date().getFullYear() + ' ' + p.name;
+const CATS = ['PERSONA','CHARACTER','COUPLE','LOGUE','ETC'];
+const catOf = w => CATS.includes(w.category) ? w.category : 'ETC';
+const KR = {HOME:'홈', PERSONA:'페르소나', CHARACTER:'캐릭터', COUPLE:'커플', LOGUE:'로그', ETC:'기타'};
+let tag = '', cat = 'HOME', key = null;
+let works = window.SITE.works.filter(w => !w.secret);
+const inCat = () => works.filter(w => catOf(w) === cat);
+// 화면 전환 모션 다시 재생
+function enter(node){
+  document.querySelectorAll('.enter').forEach(n => n.classList.remove('enter'));
+  [...$('grid').children].forEach((c, i) => c.style.setProperty('--i', Math.min(i, 10)));
+  void node.offsetWidth; node.classList.add('enter');
+}
+function route(){
+  const h = location.hash.slice(1).toUpperCase();
+  cat = CATS.includes(h) ? h : 'HOME';
+  $('menu').replaceChildren(...['HOME', ...CATS].map(c => el('a',{href:'#'+c.toLowerCase(),className:c===cat?'on':'',ariaCurrent:c===cat?'page':'false'}, el('span',{textContent:c}), el('small',{textContent:KR[c]}))),
+    ...(key ? [el('a',{href:'manage.html',textContent:'✎ 글쓰기'})] : []),
+    el('button',{className:'auth',textContent:key?'LOGOUT':'LOGIN',onclick:()=>{
+      if (key) return location.reload();
+      $('loginMsg').textContent = lock ? '' : '아직 비밀번호가 없습니다. manage.html 에서 먼저 설정하세요.';
+      $('login').showModal();
+    }}));
+  $('home').hidden = cat !== 'HOME'; $('archive').hidden = cat === 'HOME';
+  $('catTitle').textContent = cat; tag = ''; $('q').value = '';
+  $('dlg').close(); chips(); grid(); scrollTo(0,0); enter(cat === 'HOME' ? $('home') : $('archive'));
+}
+function chips(){
+  const tags = [...new Set(inCat().flatMap(w => w.tags))];
+  $('chips').replaceChildren(...['', ...tags].map(t => el('button',{className:'chip'+(t===tag?' on':''),textContent:t||'전체',onclick:()=>{tag=t;chips();grid();enter($('grid'));}})));
+}
+const mark = w => w.secret ? '🔒 ' : '';
+const picsOf = w => w.images || (w.image ? [w.image] : []);
+const textOf = w => w.body ?? w.prompt ?? '';
+const metaOf = w => [w.model, w.tags.map(t=>'#'+t).join(' ')].filter(Boolean).join(' · ');
+const closeBtn = () => el('button',{className:'btn',textContent:'닫기',onclick:()=>$('dlg').close()});
+function show(node){ $('dlg').replaceChildren(node); $('dlg').showModal(); $('dlg').scrollTop = 0; }
+function zoom(src){
+  const z = el('dialog',{className:'zoom'}, el('img',{src,alt:''}));
+  z.onclick = () => z.close(); z.onclose = () => z.remove();
+  document.body.append(z); z.showModal();
+}
+const photo = (src, alt) => el('button',{className:'photo',onclick:()=>zoom(src)}, el('img',{src,alt,loading:'lazy'}));
+// 본문 속 [사진1] 자리에 사진을 넣고, 남은 사진은 글 뒤에 모음
+function story(w){
+  const pics = picsOf(w), used = new Set(), box = el('div',{className:'story'});
+  textOf(w).split(/\[사진\s*(\d+)\]/).forEach((part, i) => {
+    if (i % 2) { const n = part - 1; if (pics[n]) { used.add(n); box.append(photo(pics[n], w.title)); } else box.append(el('p',{textContent:'[사진'+part+']'})); }
+    else if (part.trim()) box.append(el('p',{textContent:part.replace(/^\n+|\n+$/g,'')}));
+  });
+  const rest = pics.filter((_, n) => !used.has(n));
+  if (rest.length) box.append(el('div',{className:'photos'}, ...rest.map(src => photo(src, w.title))));
+  return box;
+}
+const diary = w => el('article',{className:'diary'}, el('time',{textContent:w.date}), el('h3',{textContent:mark(w)+w.title}), story(w), el('p',{className:'meta',textContent:metaOf(w)}));
+function logue(w){
+  const pics = picsOf(w);
+  return el('button',{className:'post',onclick:()=>show(el('article',{className:'read'}, el('p',{className:'meta',textContent:w.date}), el('h2',{textContent:w.title}), story(w), el('p',{className:'meta',textContent:metaOf(w)}), closeBtn()))},
+    ...(pics[0] ? [el('img',{src:pics[0],alt:'',loading:'lazy'})] : []),
+    el('span',{}, el('strong',{textContent:mark(w)+w.title}), el('span',{className:'meta',textContent:w.date + (pics.length ? ' · 사진 '+pics.length+'장' : '')}),
+      el('span',{className:'excerpt',textContent:textOf(w).replace(/\[사진\s*\d+\]/g,'')})));
+}
+const card = w => el('button',{className:'card',onclick:()=>open_(w)}, el('img',{src:picsOf(w)[0]||'',alt:w.title,loading:'lazy'}), el('span',{textContent:mark(w)+w.title}));
+function grid(){
+  const q = $('q').value.trim().toLowerCase();
+  const list = inCat().filter(w => (!tag || w.tags.includes(tag)) && [w.title,textOf(w),w.model,w.date,...w.tags].join(' ').toLowerCase().includes(q));
+  const make = cat === 'COUPLE' ? diary : cat === 'LOGUE' ? logue : card;
+  if (make !== card) list.sort((a, b) => b.date.localeCompare(a.date));
+  $('grid').className = make === diary ? 'diaries' : make === logue ? 'posts' : 'grid';
+  $('grid').replaceChildren(...list.map(make));
+  $('empty').hidden = list.length > 0;
+}
+function copyBtn(label, text){
+  const b = el('button',{className:'btn copy',textContent:label+' 복사'});
+  b.onclick = async () => {
+    let ok = true;
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      const t = el('textarea',{value:text}); b.after(t); t.select(); ok = document.execCommand('copy'); t.remove();
+    }
+    b.textContent = ok ? '✓ 복사됨' : '직접 선택해 복사해 주세요';
+    setTimeout(() => b.textContent = label+' 복사', 1600);
+  };
+  return b;
+}
+const block = (label, text) => [el('div',{className:'phead'}, el('span',{textContent:label}), copyBtn(label, text)), el('pre',{textContent:text})];
+function open_(w){
+  const pics = picsOf(w), prompt = w.prompt ?? w.body ?? '';
+  const info = el('div',{className:'info'}, el('h2',{textContent:w.title}),
+    el('p',{className:'meta',textContent:[w.date,metaOf(w)].filter(Boolean).join(' · ')}),
+    ...block('프롬프트', prompt), ...(w.negative ? block('네거티브', w.negative) : []),
+    el('div',{className:'row'}, ...(key && pics[0] ? [el('a',{className:'btn',href:pics[0],download:w.secret ? w.title + '.' + (Object.values(w.mimes||{})[0]||'image/png').split('/')[1].split('+')[0] : '',textContent:'원본 저장'})] : []), closeBtn()));
+  show(el('div',{className:'view'}, el('img',{src:pics[0]||'',alt:w.title}), info));
+}
+$('dlg').onclick = e => { if (e.target === $('dlg')) $('dlg').close(); };
+$('q').oninput = () => { $('archive').classList.remove('enter'); $('grid').classList.remove('enter'); grid(); };
+// 로그인 전에는 이미지 저장(우클릭, 끌어놓기)을 막음
+for (const type of ['contextmenu','dragstart'])
+  document.addEventListener(type, e => { if (!key && e.target.closest?.('img,.card,.photo,.post,.zoom')) e.preventDefault(); });
+// 비밀 사진은 암호화된 .enc.js 파일에서 불러와 이 화면에서만 풂
+const boxes = {};
+window.SECRET_FILE = (path, box) => boxes[path] = box;
+const loadScript = src => new Promise((ok, no) => document.head.append(el('script',{src, onload:ok, onerror:no})));
+async function reveal(item){
+  const w = {...await Lock.openJSON(key, item), secret:true};
+  w.images = await Promise.all((w.images || []).map(async path => {
+    try { await loadScript(path); return URL.createObjectURL(new Blob([await Lock.open(key, boxes[path])], {type:w.mimes[path]})); }
+    catch { return ''; }
+  }));
+  w.images = w.images.filter(Boolean); w.image = w.images[0] || '';
+  return w;
+}
+$('loginClose').onclick = () => $('login').close();
+$('loginForm').onsubmit = async e => {
+  e.preventDefault();
+  if (!lock) return;
+  $('loginMsg').textContent = '확인 중…';
+  try {
+    const k = await Lock.unlock($('pw').value, lock);
+    if (!k) return $('loginMsg').textContent = '비밀번호가 맞지 않습니다.';
+    key = k; document.body.classList.add('authed');
+    works = await Promise.all(window.SITE.works.map(w => w.secret ? reveal(w) : w));
+    $('pw').value = ''; $('login').close(); route();
+  } catch (err) { key = null; $('loginMsg').textContent = '열지 못했습니다: ' + err.message; }
+};
+addEventListener('hashchange', route);
+route();
+</script>
+</body>
+</html>

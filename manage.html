@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>SADI 관리</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;500&family=Gowun+Batang&display=swap">
+<link rel="stylesheet" href="style.css">
+<style>.wrap{max-width:720px;padding-top:40px;padding-bottom:60px}form{display:grid;gap:10px;margin:12px 0 40px}.item{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}#status{color:var(--accent);margin:12px 0 32px;min-height:1.6em}</style>
+</head>
+<body>
+<script src="space.js"></script>
+<script src="cursor.js"></script>
+<div class="wrap">
+  <h2>작품 관리</h2>
+  <p class="meta">PC의 Chrome 또는 Edge에서 이 파일을 열고, 홈페이지 폴더(data.js가 있는 폴더)를 선택하세요. 변경 내용은 내 컴퓨터에 저장되며, 호스팅에 다시 올려야 반영됩니다.</p>
+  <p style="margin-top:16px"><button class="btn" id="pick">폴더 선택</button></p>
+  <p id="status" role="status"></p>
+  <form id="lockForm" hidden>
+    <h2 id="lockTitle">로그인</h2>
+    <input type="password" name="pw" placeholder="비밀번호" autocomplete="current-password" required>
+    <input type="password" name="pw2" placeholder="비밀번호 한 번 더" autocomplete="new-password">
+    <p class="meta" id="lockHelp"></p>
+    <button class="btn" id="lockBtn">로그인</button>
+  </form>
+  <div id="app" hidden>
+    <h2 id="formTitle">새 글 / 작품</h2>
+    <form id="add">
+      <select name="category" required aria-label="카테고리"><option value="">카테고리 선택</option><option>PERSONA</option><option>CHARACTER</option><option>COUPLE</option><option>LOGUE</option><option>ETC</option></select>
+      <input name="title" placeholder="제목" required>
+      <input type="date" name="date" required aria-label="날짜">
+      <label class="meta" id="fileLabel" for="file">이미지</label>
+      <input type="file" id="file" name="file" accept="image/*">
+      <label class="check" id="replaceRow" hidden><input type="checkbox" name="replace"> 기존 사진을 지우고 새로 고른 사진으로 교체</label>
+      <textarea name="prompt" rows="6" placeholder="프롬프트" data-for="prompt"></textarea>
+      <textarea name="negative" rows="2" placeholder="네거티브 프롬프트 (선택)" data-for="prompt"></textarea>
+      <input name="model" placeholder="사용한 모델 (선택)" data-for="prompt">
+      <textarea name="body" rows="14" placeholder="내용. 사진을 글 중간에 넣으려면 [사진1], [사진2] 처럼 적으세요." data-for="story"></textarea>
+      <input name="tags" placeholder="태그, 쉼표로 구분 (선택)">
+      <label class="check"><input type="checkbox" name="secret"> 🔒 비밀글 (로그인해야 보임)</label>
+      <button class="btn" id="submit">추가</button>
+      <button class="btn" type="button" id="cancel" hidden>수정 취소</button>
+    </form>
+    <h2>프로필</h2>
+    <form id="prof">
+      <input name="name" placeholder="이름"><input name="nameKo" placeholder="한글 이름">
+      <input name="tagline" placeholder="한 줄 소개">
+      <textarea name="about" rows="4" placeholder="소개"></textarea>
+      <textarea name="links" rows="4" placeholder="한 줄에 하나씩: 이름 | 주소"></textarea>
+      <button class="btn">프로필 저장</button>
+    </form>
+    <h2>등록된 글 / 작품</h2>
+    <div id="list"></div>
+  </div>
+</div>
+<script src="lock.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let root, site, key;
+const say = t => $('status').textContent = t;
+async function readSite(){
+  const text = await (await (await root.getFileHandle('data.js')).getFile()).text();
+  return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+}
+async function load(){
+  site = await readSite();
+  site.works = await Promise.all(site.works.map(async w => w.secret ? {...await Lock.openJSON(key, w), secret:true} : w));
+}
+async function write(handle, content){ const s = await handle.createWritable(); await s.write(content); await s.close(); }
+async function save(){
+  const works = await Promise.all(site.works.map(async w => w.secret ? {id:w.id, secret:true, ...await Lock.sealJSON(key, w)} : w));
+  await write(await root.getFileHandle('data.js'), 'window.SITE = ' + JSON.stringify({...site, works}, null, 2) + ';\n');
+}
+// 이미지 저장: 비밀글이면 암호화해서 .enc.js 로 저장
+async function readImage(path, mimes){
+  const file = await (await (await root.getDirectoryHandle('images')).getFileHandle(path.split('/').pop())).getFile();
+  if (!path.endsWith('.enc.js')) return new Blob([await file.arrayBuffer()], {type:file.type});
+  const text = await file.text(), box = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+  return new Blob([await Lock.open(key, box)], {type:mimes[path]});
+}
+async function writeImage(blob, base, secret, mimes){
+  const dir = await root.getDirectoryHandle('images', {create:true});
+  const ext = (blob.type.split('/')[1] || 'png').split('+')[0];
+  const name = base + (secret ? '.enc.js' : '.' + ext), path = 'images/' + name;
+  let content = blob;
+  if (secret) {
+    content = 'SECRET_FILE(' + JSON.stringify(path) + ', ' + JSON.stringify(await Lock.seal(key, await blob.arrayBuffer())) + ');\n';
+    mimes[path] = blob.type || 'image/png';
+  }
+  await write(await dir.getFileHandle(name, {create:true}), content);
+  return path;
+}
+const picsOf = w => w.images || (w.image ? [w.image] : []);
+const isStory = c => c === 'COUPLE' || c === 'LOGUE';
+const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth()+1, d.getDate()].map(n => String(n).padStart(2,'0')).join('-'); };
+const form = $('add'), f = form.elements;
+let editing = null;
+function shape(){
+  const story = isStory(f.category.value);
+  form.querySelectorAll('[data-for]').forEach(e => e.hidden = (e.dataset.for === 'story') !== story);
+  f.body.required = story; f.prompt.required = !story;
+  f.file.multiple = story; f.file.required = !story && !editing;
+  $('fileLabel').textContent = story ? '사진 (여러 장은 한 번에 선택)' : '이미지';
+  $('replaceRow').hidden = !(editing && story);
+}
+function reset(){
+  editing = null; form.reset(); f.date.value = today();
+  $('formTitle').textContent = '새 글 / 작품'; $('submit').textContent = '추가'; $('cancel').hidden = true; shape();
+}
+function edit(w){
+  reset(); editing = w.id;
+  f.category.value = w.category || 'ETC';
+  for (const k of ['title','date','negative','model']) f[k].value = w[k] || '';
+  f.prompt.value = w.prompt ?? w.body ?? ''; f.body.value = w.body ?? w.prompt ?? '';
+  f.tags.value = w.tags.join(', '); f.secret.checked = !!w.secret;
+  $('formTitle').textContent = '수정 중: ' + w.title; $('submit').textContent = '수정 저장'; $('cancel').hidden = false;
+  shape(); $('formTitle').scrollIntoView();
+}
+async function removeUnused(paths){
+  const used = new Set(site.works.flatMap(picsOf));
+  for (const p of paths) if (!used.has(p)) {
+    try { await (await root.getDirectoryHandle('images')).removeEntry(p.split('/').pop()); } catch {}
+  }
+}
+function render(){
+  const p = $('prof').elements, me = site.profile;
+  for (const k of ['name','nameKo','tagline','about']) p[k].value = me[k];
+  p.links.value = me.links.map(l => l.label + ' | ' + l.url).join('\n');
+  $('list').replaceChildren(...site.works.map(w => {
+    const row = document.createElement('div'), name = document.createElement('span');
+    const btn = (text, fn) => Object.assign(document.createElement('button'), {className:'btn', type:'button', textContent:text, onclick:fn});
+    row.className = 'item'; name.style.flex = '1'; name.textContent = (w.secret ? '🔒 ' : '') + (w.category || 'ETC') + ' · ' + w.title;
+    row.append(name, btn('수정', () => edit(w)), btn('삭제', () => run(async () => {
+      if (!confirm('"' + w.title + '" 항목과 이미지 파일을 삭제할까요?')) return;
+      site.works = site.works.filter(x => x.id !== w.id); await save(); await removeUnused(picsOf(w));
+      if (editing === w.id) reset();
+      say('삭제했습니다.');
+    })));
+    return row;
+  }));
+}
+async function run(job){
+  try { await load(); await job(); render(); }
+  catch (e) { say('실패했습니다: ' + e.message); }
+}
+const gate = $('lockForm'), g = gate.elements;
+$('pick').onclick = async () => {
+  if (!window.showDirectoryPicker) return say('이 브라우저는 지원하지 않습니다. PC의 Chrome 또는 Edge를 사용하세요.');
+  try {
+    root = await showDirectoryPicker({mode:'readwrite'}); site = await readSite();
+    key = null; $('app').hidden = true; gate.reset(); gate.hidden = false;
+    const first = !site.lock;
+    g.pw2.hidden = !first; g.pw2.required = first; g.pw.minLength = first ? 10 : 0;
+    $('lockTitle').textContent = first ? '비밀번호 만들기' : '로그인';
+    $('lockBtn').textContent = first ? '비밀번호 설정' : '로그인';
+    $('lockHelp').textContent = first ? '10자 이상. 길수록 안전합니다. 잊어버리면 비밀글을 복구할 수 없습니다.' : '';
+    say('');
+  } catch (e) { if (e.name !== 'AbortError') say('data.js가 있는 폴더를 선택해 주세요. (' + e.message + ')'); }
+};
+gate.onsubmit = async e => {
+  e.preventDefault();
+  try {
+    site = await readSite(); say('확인 중…');
+    if (!site.lock) {
+      if (g.pw.value !== g.pw2.value) return say('두 비밀번호가 다릅니다.');
+      const made = await Lock.create(g.pw.value); key = made.key; site.lock = made.lock; await save();
+    } else {
+      key = await Lock.unlock(g.pw.value, site.lock);
+      if (!key) return say('비밀번호가 맞지 않습니다.');
+    }
+    await load(); reset(); render(); gate.reset(); gate.hidden = true; $('app').hidden = false; say('로그인했습니다.');
+  } catch (err) { say('실패했습니다: ' + err.message); }
+};
+f.category.onchange = shape;
+$('cancel').onclick = reset;
+form.onsubmit = e => {
+  e.preventDefault();
+  const files = [...f.file.files], story = isStory(f.category.value);
+  run(async () => {
+    const old = editing && site.works.find(x => x.id === editing);
+    if (editing && !old) throw new Error('수정하던 항목을 찾을 수 없습니다.');
+    const stamp = Date.now().toString(36), secret = f.secret.checked;
+    const before = old ? picsOf(old) : [], mimes = {};
+    let keep = !files.length || (story && !f.replace.checked) ? before : [];
+    // 공개/비밀이 바뀐 기존 사진은 새 형식으로 다시 저장
+    keep = await Promise.all(keep.map(async (path, i) => {
+      if (path.endsWith('.enc.js') === secret) { if (secret) mimes[path] = old.mimes[path]; return path; }
+      return writeImage(await readImage(path, old.mimes || {}), stamp + '-k' + (i+1), secret, mimes);
+    }));
+    const images = [...keep];
+    for (const [i, file] of files.entries()) images.push(await writeImage(file, stamp + '-' + (i+1), secret, mimes));
+    const item = {id: old ? old.id : stamp, category:f.category.value, title:f.title.value.trim(), date:f.date.value,
+      image:images[0] || '', images, ...(secret ? {secret, mimes} : {}), tags:f.tags.value.split(',').map(t=>t.trim()).filter(Boolean)};
+    if (story) item.body = f.body.value.trim();
+    else Object.assign(item, {prompt:f.prompt.value.trim(), negative:f.negative.value.trim(), model:f.model.value.trim()});
+    if (old) site.works[site.works.indexOf(old)] = item; else site.works.unshift(item);
+    await save(); await removeUnused(before);
+    say(old ? '수정했습니다.' : '추가했습니다.'); reset();
+  });
+};
+$('prof').onsubmit = e => {
+  e.preventDefault();
+  const f = e.target.elements;
+  const v = Object.fromEntries(['name','nameKo','tagline','about'].map(k => [k, f[k].value]));
+  const links = f.links.value.split('\n').filter(l => l.includes('|')).map(l => { const i = l.indexOf('|'); return {label:l.slice(0,i).trim(), url:l.slice(i+1).trim()}; });
+  run(async () => { site.profile = {...v, links}; await save(); say('프로필을 저장했습니다.'); });
+};
+</script>
+</body>
+</html>
